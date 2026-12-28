@@ -20,6 +20,7 @@
 | | |
 |---|---|
 | **Plays on its own** | It looks for a new way to every food. No fixed route, so no two games are the same |
+| **Round and smooth** | In [kitty](https://sw.kovidgoyal.net/kitty/) the snake is drawn with real graphics and glides from square to square. Terminals without graphics get a snake made of lines |
 | **Five speeds** | From easy to follow to as fast as your computer can think |
 | **Shows its plan** | Press `V` and you see the way it wants to go |
 | **Your colours** | Uses the colours of your terminal. On a [Caelestia](https://github.com/caelestia-dots/shell) desktop it follows the wallpaper, even in the middle of a game |
@@ -48,6 +49,7 @@ sudo install -m755 snaky.py /usr/local/bin/snaky
 |:---:|---|
 | <kbd>↑</kbd> <kbd>↓</kbd> | Change the speed |
 | <kbd>Space</kbd> | Pause or resume |
+| <kbd>+</kbd> <kbd>-</kbd> | Bigger or smaller squares, starts over (only with graphics) |
 | <kbd>V</kbd> | Show or hide the way it wants to go |
 | <kbd>H</kbd> | Show or hide the bars |
 | <kbd>R</kbd> | Start over |
@@ -63,7 +65,7 @@ sudo install -m755 snaky.py /usr/local/bin/snaky
 | **WTF** | `snaky -s wtf` | About 1000 steps a second |
 | **MAX** | `snaky -s max` | No limit |
 
-The first letter is enough too, like `snaky -s m`. Add `-v` to see its plan from the start, or `-u` to hide the bars.
+The first letter is enough too, like `snaky -s m`. Add `-v` to see its plan from the start, `-u` to hide the bars, or `-l` for the snake made of lines.
 
 ## How it thinks
 

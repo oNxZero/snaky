@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Snaky: Snake that plays itself in the terminal."""
 import argparse
+import base64
 import heapq
 import json
 import math
@@ -8,13 +9,16 @@ import os
 import random
 import re
 import signal
+import struct
 import sys
 import time
+import zlib
 
 WINDOWS = os.name == "nt"
 if WINDOWS:
     import msvcrt
 else:
+    import fcntl
     import select
     import termios
     import tty
@@ -30,19 +34,34 @@ LOGO = [
     "╚══════╝╚═╝  ╚═══╝╚═╝  ╚═╝╚═╝  ╚═╝   ╚═╝   ",
 ]
 
+LETTERS = {
+    "A": [" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
+    "C": [" ██████╗", "██╔════╝", "██║     ", "██║     ", "╚██████╗", " ╚═════╝"],
+    "D": ["██████╗ ", "██╔══██╗", "██║  ██║", "██║  ██║", "██████╔╝", "╚═════╝ "],
+    "E": ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"],
+    "F": ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "██║     ", "╚═╝     "],
+    "P": ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔═══╝ ", "██║     ", "╚═╝     "],
+    "R": ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██║  ██║", "╚═╝  ╚═╝"],
+    "S": ["███████╗", "██╔════╝", "███████╗", "╚════██║", "███████║", "╚══════╝"],
+    "T": ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
+    "U": ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+}
+
 HELP = """Usage:
-  snaky [-s SPEED] [-v] [-u]
+  snaky [-s SPEED] [-v] [-u] [-l]
   snaky -h | --help
 
 Flags:
   -s,  --speed SPEED    Set initial speed (default: Normal)
   -v,  --vision         Show the way it wants to go
   -u,  --hide-ui        Start with UI hidden
+  -l,  --line           Draw the snake as a thin line, like in terminals that cannot show pictures
   -h,  --help           Show this help and exit
 
 Controls:
   [UP] / [DOWN]         Change the speed
   [SPACE]               Pause or resume
+  [+] / [-]             Bigger or smaller squares (starts over)
   [R]                   Start over
   [V]                   Show or hide the way it wants to go
   [H]                   Show or hide the bars
@@ -128,6 +147,7 @@ class Colours:
         self.back, self.text, self.main, *foods = colours
         self.food = next((c for c in foods if apart(c, self.main) > 130), foods[0])
         self.bad = foods[0]
+        self.good = foods[-1]
         self.dim = mix(self.text, self.back, 0.3 if self.back & 255 > 128 else 0.45)  # On white it needs to be stronger
         self.line = mix(self.text, self.back, 0.78)
         self.dots = mix(self.main, self.back, 0.5)
@@ -216,6 +236,7 @@ class Terminal:
 
     def __enter__(self):
         self.asked = {}
+        self.pictures = False
         if WINDOWS:
             os.system("")  # Switches the colour codes on
             sys.stdout.reconfigure(encoding="utf-8")
@@ -229,19 +250,27 @@ class Terminal:
         return self
 
     def __exit__(self, *_):
-        sys.stdout.write("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
-        sys.stdout.flush()
-        if not WINDOWS:
-            termios.tcsetattr(self.fd, termios.TCSAFLUSH, self.before)
+        try:
+            sys.stdout.write(("\x1b_Ga=d,d=A,q=2\x1b\\" if self.pictures else "") + "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
+            if not WINDOWS:
+                termios.tcsetattr(self.fd, termios.TCSAFLUSH, self.before)
+        except (OSError, termios.error if not WINDOWS else OSError):
+            pass  # The terminal is gone
 
     def ask(self):
         """Which colours does the terminal have? The last question is one that every terminal answers"""
-        sys.stdout.write("\x1b]10;?\x07\x1b]11;?\x07" + "".join(f"\x1b]4;{n};?\x07" for n in range(1, 5)) + "\x1b[c")
+        sys.stdout.write("\x1b]10;?\x07\x1b]11;?\x07" + "".join(f"\x1b]4;{n};?\x07" for n in range(1, 5)) )
+        known = "kitty" in os.environ.get("TERM", "") or "ghostty" in os.environ.get("TERM", "")
+        if known:  # Can it show pictures?
+            sys.stdout.write("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+        sys.stdout.write("\x1b[c")
         sys.stdout.flush()
         answer, end = b"", time.monotonic() + 0.4
         while time.monotonic() < end and not re.search(rb"\x1b\[\?[\d;]*c", answer):
             if select.select([self.fd], [], [], 0.05)[0]:
                 answer += os.read(self.fd, 4096)
+        self.pictures = b"\x1b_Gi=31;OK" in answer
         for what, r, g, b in re.findall(rb"\x1b\](10|11|4;\d+);rgb:([0-9a-fA-F]+)/([0-9a-fA-F]+)/([0-9a-fA-F]+)", answer):
             colour = int(b"".join((v * 2)[:2] for v in (r, g, b)), 16)
             self.asked[{b"10": "text", b"11": "back"}.get(what) or int(what[2:])] = colour
@@ -841,6 +870,237 @@ class Field:
         self.screen.show("field", new)
 
 
+# Drawing the game with real pictures, in terminals that can (kitty, Ghostty). The pictures are made once, afterwards the
+# terminal only hears where to put them
+
+def painted(width, height, layers):
+    """RGBA. layers: (distance, colour, opacity), where distance(x, y) says how far outside the shape a point is"""
+    out = bytearray(width * height * 4)
+    i = 0
+    for y in range(height):
+        for x in range(width):
+            r = g = b = a = 0.0
+            for distance, colour, opacity in layers:
+                d = distance(x + 0.5, y + 0.5)
+                if d >= 0.5:
+                    continue
+                s = opacity if d <= -0.5 else (0.5 - d) * opacity
+                left = 1 - s
+                r = (colour >> 16) * s + r * left
+                g = (colour >> 8 & 255) * s + g * left
+                b = (colour & 255) * s + b * left
+                a = s + a * left
+            if a:
+                out[i], out[i + 1], out[i + 2], out[i + 3] = round(r / a), round(g / a), round(b / a), round(a * 255)
+            i += 4
+    return bytes(out)
+
+
+def turned(data, size):
+    """A square picture, a quarter to the right"""
+    rows = [data[y * size * 4:(y + 1) * size * 4] for y in range(size)]
+    return b"".join(rows[size - 1 - x][y * 4:y * 4 + 4] for y in range(size) for x in range(size))
+
+
+def circle(cx, cy, r):
+    return lambda x, y: math.hypot(x - cx, y - cy) - r
+
+
+def stick(x1, y1, x2, y2, r):
+    """A line with round ends"""
+    dx, dy = x2 - x1, y2 - y1
+    long = dx * dx + dy * dy or 1
+
+    def distance(x, y):
+        t = max(0, min(1, ((x - x1) * dx + (y - y1) * dy) / long))
+        return math.hypot(x - x1 - dx * t, y - y1 - dy * t) - r
+    return distance
+
+
+class Pictures:
+    """Sends pictures to the terminal and remembers where they are, so only changes are sent"""
+
+    def __init__(self, cell):
+        self.cell = cell  # Size of a character in pixels
+        self.shown = {}
+        self.out = []
+
+    def load(self, number, width, height, data, kind=32):
+        data = base64.standard_b64encode(zlib.compress(data, 1))
+        head = f"a=t,q=2,f={kind},o=z,i={number},s={width},v={height},"
+        for i in range(0, len(data), 4096):
+            more = int(i + 4096 < len(data))
+            self.out.append(f"\x1b_G{head}m={more};{data[i:i + 4096].decode()}\x1b\\")
+            head = ""
+
+    def show(self, wanted):
+        """wanted: {(picture, copy): (x, y, layer, part of the picture or None)}"""
+        cw, ch = self.cell
+        for key in self.shown.keys() - wanted.keys():
+            self.out.append(f"\x1b_Ga=d,d=i,q=2,i={key[0]},p={key[1]}\x1b\\")
+        for key, place in wanted.items():
+            if self.shown.get(key) == place:
+                continue
+            x, y, layer, part = place
+            cut = "" if part is None else "x=%d,y=%d,w=%d,h=%d," % part
+            self.out.append(f"\x1b[{y // ch + 1};{x // cw + 1}H\x1b_Ga=p,q=2,C=1,i={key[0]},p={key[1]},{cut}X={x % cw},Y={y % ch},z={layer}\x1b\\")
+        self.shown = wanted
+
+    def clear(self):
+        self.shown = {}
+        self.out.append("\x1b_Ga=d,d=A,q=2\x1b\\")
+
+    def flush(self):
+        if self.out:
+            sys.stdout.write("\x1b[?2026h" + "".join(self.out) + "\x1b[?2026l")
+            sys.stdout.flush()
+            self.out = []
+
+
+class Board:
+    """A game in a frame, with a round snake that glides. Without a board behind it, so it stays a terminal program"""
+
+    FOOD, DOT, SHADE, FLAT, UPRIGHT, HEADS = 1, 5, 6, 10, 20, 30  # FLAT, UPRIGHT and HEADS come in several colours
+    WAYS = {(1, 0): 0, (0, 1): 1, (-1, 0): 2, (0, -1): 3}
+
+    def __init__(self, screen, top, height, colours, pictures, zoom=0, hole=None, length=4):
+        self.screen, self.colours, self.pictures = screen, colours, pictures
+        cw, ch = pictures.cell
+        wide, high = (screen.width - 4) * cw, (height - 2) * ch
+        side = self.side = int(max(14, min(ch * 1.5 * 1.25 ** zoom, wide / 6, high / 5)))
+        self.across, self.down = wide // side, high // side
+        columns, rows = math.ceil(self.across * side / cw) + 2, math.ceil(self.down * side / ch)
+        self.edge = ((screen.width - columns - 2) // 2, top + (height - rows - 2) // 2, columns, rows)
+        self.x = (self.edge[0] + 1) * cw + (columns * cw - self.across * side) // 2
+        self.y = (self.edge[1] + 1) * ch + (rows * ch - self.down * side) // 2
+        walls = set()
+        if hole:
+            x1, y1, x2, y2 = (v * s for v, s in zip(hole, (cw, ch, cw, ch)))
+            walls = {y * self.across + x for y in range(self.down) for x in range(self.across)
+                     if self.x + (x + 1) * side > x1 and self.x + x * side < x2 and self.y + (y + 1) * side > y1 and self.y + y * side < y2}
+        self.game = Game(self.across, self.down, walls, length)
+        self.pulses, self.tint, self.faded = [], None, 0  # For the ending
+        self.glide = 1.0  # How far it is from the last square to the next one
+        self.shade = False
+        self.fed = None
+        self.repaint()
+
+    def frame(self):
+        x, y, columns, rows = self.edge
+        line = self.colours.line
+        cells = [(x, y, [("╭" + "─" * columns + "╮", line, False)]), (x, y + rows + 1, [("╰" + "─" * columns + "╯", line, False)])]
+        for i in range(1, rows + 1):
+            cells += [(x, y + i, [("│", line, False)]), (x + columns + 1, y + i, [("│", line, False)])]
+        self.screen.layer("field", cells)
+
+    def repaint(self):
+        self.frame()
+        c, side, p = self.colours, self.side, self.pictures
+        r = self.r = max(3, round(side * 0.36))  # Whole pixels, so the pieces join without bumps
+        room = self.room = math.ceil(r) + 1
+        p.clear()
+        # The body: a line with round ends from the middle of one square to the middle of the next
+        long, thick = side + 2 * room, 2 * room
+        reds = (c.bad, 0xE01B24, 0x8E0F18)
+        self.red = next((red for red in reds if apart(red, c.main) > 130), max(reds, key=lambda red: apart(red, c.main)))
+        shades = (c.main, self.red, mix(c.main, c.food, 0.8), c.line)  # Normal, trapped, the wave after winning, fading away
+        for n, colour in enumerate(shades):
+            flat = painted(long, thick, [(stick(room, room, room + side, room, r), colour, 1)])
+            p.load(self.FLAT + n, long, thick, flat)
+            p.load(self.UPRIGHT + n, thick, long, b"".join(flat[(x * long + y) * 4:(x * long + y) * 4 + 4] for y in range(long) for x in range(thick)))
+        # The head, looking right: in the same colours
+        size = self.head = 2 * (math.ceil(r) + 1)
+        m = size / 2
+        for n, colour in enumerate(shades):
+            data = painted(size, size, [(circle(m, m, r), colour, 1)] + [(circle(m + side * 0.06, m + s * side * 0.16, side * 0.085), c.back, 1) for s in (-1, 1)])
+            for way in range(4):
+                p.load(self.HEADS + n * 4 + way, size, size, data)
+                data = turned(data, size)
+        # The food, also other sizes for when it appears
+        size = 2 * math.ceil(side * 0.4)
+        for n, scale in enumerate((0.3, 0.36, 0.22, 0.12)):
+            p.load(self.FOOD + n, size, size, painted(size, size, [(circle(size / 2, size / 2, side * scale), c.food, 1)]))
+        size = 2 * math.ceil(side * 0.12)
+        p.load(self.DOT, size, size, painted(size, size, [(circle(size / 2, size / 2, side * 0.1), c.main, 0.55)]))
+        self.shade_loaded = False  # Only made when it is needed
+
+    def move(self):
+        return self.game.move()
+
+    def middle(self, cell):
+        return self.x + cell % self.across * self.side + self.side // 2, self.y + cell // self.across * self.side + self.side // 2
+
+    def part(self, a, b, share, shade):
+        """The body from the middle of square a on, as far as it goes towards b"""
+        (ax, ay), (bx, by) = self.middle(a), self.middle(b)
+        side, room = self.side, self.room
+        far = round(side * share)
+        if bx > ax:
+            return self.FLAT + shade, (ax, ay - room, -5, (room + side - far, 0, far + room, 2 * room))
+        if bx < ax:
+            return self.FLAT + shade, (ax - far - room, ay - room, -5, (0, 0, far + room, 2 * room))
+        if by > ay:
+            return self.UPRIGHT + shade, (ax - room, ay, -5, (0, room + side - far, 2 * room, far + room))
+        return self.UPRIGHT + shade, (ax - room, ay - far - room, -5, (0, 0, 2 * room, far + room))
+
+    def draw(self, now, vision=False):
+        game, p, body, side, room = self.game, self.pictures, self.game.body, self.side, self.room
+        across, half = self.across, self.side // 2
+        x0, y0 = self.x + half - room, self.y + half - room
+        glide = max(0.0, min(1.0, self.glide)) if len(body) > 1 else 1.0
+        new = {}
+        # Whole pieces, each one belongs to the square that is further right or further down
+        length = len(body)
+        shown = length - self.faded
+        basic = 0 if self.tint is None else 3 if self.tint == self.colours.line else 1
+        wave = {int(p) + i for p in self.pulses for i in range(6)}
+        last = body[1] if length > 1 else body[0]
+        for i in range(2, shown):
+            c = body[i]
+            left = c if c < last else last
+            shade = 2 if i in wave else basic
+            new[((self.FLAT if abs(c - last) == 1 else self.UPRIGHT) + shade, left + 1)] = (x0 + left % across * side, y0 + left // across * side, -5, None)
+            last = c
+        spare = game.size + 1
+        shade = 2 if 0 in wave else basic
+        if length > 1:
+            if glide > 0 and shown > 1:
+                number, place = self.part(body[1], body[0], glide, shade)
+                new[(number, spare)] = place
+            if game.old_tail is not None and glide < 1 and not self.faded and game.old_tail in game.near[body[-1]]:
+                number, place = self.part(body[-1], game.old_tail, 1 - glide, basic)
+                new[(number, spare + 1)] = place
+            (ax, ay), (bx, by) = self.middle(body[1]), self.middle(body[0])
+            way = self.WAYS.get(((bx > ax) - (bx < ax), (by > ay) - (by < ay)), 0)
+        else:
+            (ax, ay), way = self.middle(body[0]), 0
+            bx, by = ax, ay
+        h = self.head // 2
+        if shown > 0:
+            new[(self.HEADS + shade * 4 + way, 1)] = (ax + round((bx - ax) * glide) - h, ay + round((by - ay) * glide) - h, -3, None)
+        if game.food is not None:
+            if self.fed is None or self.fed[0] != game.food:
+                self.fed = (game.food, now)
+            age = now - self.fed[1]
+            n = 3 if age < 0.04 else 2 if age < 0.08 else 1 if age < 0.16 else 0
+            x, y = self.middle(game.food)
+            h = math.ceil(side * 0.4)
+            new[(self.FOOD + n, 1)] = (x - h, y - h, -4, None)
+        if vision:
+            h = math.ceil(side * 0.12)
+            for c in game.plan:
+                if c != game.food:
+                    x, y = self.middle(c)
+                    new[(self.DOT, c + 1)] = (x - h, y - h, -6, None)
+        if self.shade:
+            width, height = across * side, self.down * side
+            if not self.shade_loaded:
+                self.shade_loaded = True
+                p.load(self.SHADE, width, height, (self.colours.back.to_bytes(3, "big") + b"\xde") * (width * height))
+            new[(self.SHADE, 1)] = (self.x, self.y, -2, None)
+        p.show(new)
+
+
 # Everything around it
 
 class Best:
@@ -876,6 +1136,9 @@ class App:
         self.vision, self.hidden = args.vision, args.hide_ui
         self.paused = False
         self.size = None
+        self.zoom = 0
+        self.pictures = None
+        self.can_draw = terminal.pictures and not args.line
 
     def size_now(self):
         try:
@@ -886,6 +1149,14 @@ class App:
     def fit(self):
         """A new screen for the size the window has now. False when that is too small"""
         self.size = self.size_now()
+        if self.pictures:
+            self.pictures.clear()
+            self.pictures.flush()
+        self.pictures = None
+        if self.can_draw:
+            rows, columns, wide, high = struct.unpack("HHHH", fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+            if wide >= columns * 4 and high >= rows * 8:
+                self.pictures = Pictures((wide // columns, high // rows))
         sys.stdout.write("\x1b[0m\x1b[2J")
         self.screen = Screen(*self.size, self.colours.back)
         if self.size[0] >= 24 and self.size[1] >= 10:
@@ -914,7 +1185,8 @@ class App:
             x, y = (width - wide) // 2, (height - len(logo) - 2) // 2
             demo = None
             if width >= wide + 30 and height >= 22:
-                demo = Field(self.screen, 0, height, self.colours, (x - 3, y - 1, x + wide + 3, y + len(logo) + 3), 24)
+                hole = (x - 3, y - 1, x + wide + 3, y + len(logo) + 3)
+                demo = Board(self.screen, 0, height, self.colours, self.pictures, 0, hole, 12) if self.pictures else Field(self.screen, 0, height, self.colours, hole, 24)
                 demo.frame()
             begin = then = time.monotonic()
             while self.size_now() == self.size:
@@ -939,15 +1211,23 @@ class App:
                 lines.append(((width - sum(len(p[0]) for p in hint)) // 2, y + len(logo) + 1, hint))
                 self.screen.layer("logo", lines)
                 if demo:
-                    if now - then >= 0.06:
+                    pace = 0.07 if self.pictures else 0.06
+                    if now - then >= pace:
                         then = now
                         if demo.game.length > demo.game.area // 3 or not demo.move():
-                            demo.game = Game(demo.across, demo.down, demo.game.walls, 24)
+                            demo.game = Game(demo.across, demo.down, demo.game.walls, 12 if self.pictures else 24)
                             demo.pulses.clear()
+                    if self.pictures:
+                        demo.glide = (now - then) / pace
                     demo.draw(now)
-                self.screen.draw()
-                self.rest(now)
+                self.show()
+                self.rest(now, 120 if demo and self.pictures else 60)
         return False
+
+    def show(self):
+        if self.pictures:
+            self.pictures.flush()
+        self.screen.draw()
 
     @staticmethod
     def rest(begin, fps=60):
@@ -971,6 +1251,8 @@ class App:
             [("●" if self.mood() == "hunting" else "○", c.food, True), (f" {self.mood():7}", c.dim, False)],
         ]
         keys = [("↑↓", "speed"), ("Space", "resume" if self.paused else "pause"), ("V", "hide path" if self.vision else "show path"), ("R", "restart"), ("H", "hide"), ("Q", "quit")]
+        if self.pictures:
+            keys.insert(3, ("+-", "size"))
         below = [[(k, c.main, True), (f" {what}", c.dim, False)] for k, what in keys]
         self.screen.layer("bars", [self.centre(groups, 0, width), self.centre(below, self.size[1] - 1, width)])
 
@@ -988,24 +1270,36 @@ class App:
             parts += ([("   ", 0, False)] if parts else []) + g
         return max(0, (width - long(parts)) // 2), y, parts
 
-    def card(self, lines):
-        """A box in the middle. lines: lists of (text, colour, bold)"""
-        c = self.colours
-        inner = max(sum(len(p[0]) for p in l) for l in lines) + 6
-        x, y = (self.size[0] - inner - 2) // 2, (self.size[1] - len(lines) - 4) // 2
-        side = ("│", c.main, False)
-        out = [(x, y, [("╭" + "─" * inner + "╮", c.main, False)]), (x, y + 1, [side, (" " * inner, 0, False), side])]
-        for i, l in enumerate(lines):
-            room = inner - sum(len(p[0]) for p in l)
-            out.append((x, y + 2 + i, [side, (" " * (room // 2), 0, False), *l, (" " * (room - room // 2), 0, False), side]))
-        out += [(x, y + 2 + len(lines), [side, (" " * inner, 0, False), side]), (x, y + 3 + len(lines), [("╰" + "─" * inner + "╯", c.main, False)])]
-        self.screen.layer("card", out)
+    def big(self, word, lines):
+        """A word in big letters in the middle, and lines of (text, colour, bold) below it"""
+        c, (width, height) = self.colours, self.size
+        rows = ["".join(LETTERS[ch][i] for ch in word) for i in range(6)]
+        large = width >= len(rows[0]) + 6 and height >= len(lines) + 14
+        if not large:
+            rows = [word.capitalize()]
+        y = (height - len(rows) - 1 - len(lines)) // 2
+        out = []
+        for i, row in enumerate(rows):
+            out.append([(ch, c.main if ch == "█" or not large else mix(c.main, c.back, 0.5), True) for ch in row])
+        out += [[]] + lines
+        edge = 0 if self.pictures else 2  # Without pictures the snake is not covered, so leave some room
+        wide = max(sum(len(p[0]) for p in l) for l in out) + edge * 2
+        cells = []
+        if edge:
+            cells += [(max(0, (width - wide) // 2), y + i, [(" " * wide, 0, False)]) for i in range(-1, len(out) + 1)]
+        for i, parts in enumerate(out):
+            x = max(0, (width - sum(len(p[0]) for p in parts)) // 2)
+            cells.append((x, y + i, parts))
+        self.screen.layer("card", cells)
 
     # The game
 
     def new_game(self):
         self.screen.layer("card", [])
-        self.field = Field(self.screen, 1, self.size[1] - 2, self.colours)
+        if self.pictures:
+            self.field = Board(self.screen, 1, self.size[1] - 2, self.colours, self.pictures, self.zoom)
+        else:
+            self.field = Field(self.screen, 1, self.size[1] - 2, self.colours)
         self.field.frame()
         self.paused = False
         self.ended = None
@@ -1016,6 +1310,7 @@ class App:
                 return
             self.new_game()
             then = time.monotonic()
+            held = 0
             while self.size_now() == self.size:
                 now = time.monotonic()
                 for key in self.terminal.keys():
@@ -1027,6 +1322,13 @@ class App:
                         self.speed = max(0, self.speed - 1)
                     elif key == "v":
                         self.vision = not self.vision
+                    elif key in ("+", "=", "-") and self.pictures and not self.ended:
+                        zoom = max(-4, min(3, self.zoom + (-1 if key == "-" else 1)))
+                        if zoom != self.zoom:
+                            self.zoom = zoom
+                            self.best.add(self.field.game.score)
+                            self.new_game()
+                            then = now
                     elif key == "h":
                         self.hidden = not self.hidden
                     elif key == "r" or self.ended and key in ("space", "enter"):
@@ -1035,17 +1337,14 @@ class App:
                         then = now
                     elif key == "space":
                         self.paused = not self.paused
-                        then = now
-                        self.screen.layer("card", [])
-                        if self.paused:
-                            self.card([[("Paused", self.colours.text, True)], [("Space", self.colours.main, True), (" goes on", self.colours.dim, False)]])
+                        then = now - (now - then if self.paused else held)
+                        held = now - then
+                        self.pause()
                 if self.colours.changed():
                     self.screen.codes.clear()
                     self.field.repaint()
                     if self.paused:
-                        self.paused = False
-                        self.screen.layer("card", [])
-                        then = now
+                        self.pause()
 
                 delay = SPEEDS[self.speed][1]
                 if self.ended:
@@ -1063,10 +1362,22 @@ class App:
                         if time.monotonic() - now > 0.006:  # Time to draw
                             then = now
                             break
+                if self.pictures and not self.paused:
+                    self.field.glide = (now - then) / delay if delay > 0.004 and not self.ended else 1.0
                 self.field.draw(now, self.vision and not self.ended)
                 self.bars()
-                self.screen.draw()
-                self.rest(now, 120 if delay < 0.02 else 60)
+                self.show()
+                self.rest(now, 120 if self.pictures or delay < 0.02 else 60)
+
+    def pause(self):
+        c, field = self.colours, self.field
+        field.shade, field.tint = self.paused, c.line if self.paused and not self.pictures else None
+        self.screen.layer("card", [])
+        if self.paused:
+            parts = []
+            for key, what in (("Space", "resume"), ("R", "restart"), ("Q", "quit")):
+                parts += [("    " if parts else "", 0, False), (key, c.text, True), (f" {what}", c.dim, False)]
+            self.big("PAUSED", [parts])
 
     def end(self, now):
         game = self.field.game
@@ -1077,6 +1388,7 @@ class App:
         self.ended = now
         if not self.won:
             game.food = None
+            game.mood = "trapped"
         self.field.pulses.clear()
 
     def ending(self, now):
@@ -1089,13 +1401,11 @@ class App:
         else:
             field.tint = c.line
             field.faded = min(len(field.game.body), int((t - 0.9) / 0.9 * field.game.length))
-        if t > 1.9 and not self.screen.layers.get("card"):
-            share = f"{int(field.game.length / field.game.area * 100)}% full"
-            if self.won:
-                share = "The whole field is full"
-            title = "Perfect!" if self.won else "Trapped itself"
+        if t > (3.5 if self.won and self.pictures else 1.9) and not self.screen.layers.get("card"):
+            field.shade = True
+            share = "The whole field is full" if self.won else f"{int(field.game.length / field.game.area * 100)}% full"
             best = [("New best score!", c.food, True)] if self.record else [("Best ", c.dim, False), (f"{self.best.score}", c.text, True)]
-            self.card([[(title, c.main, True)], [(" ", 0, False)], [("Score ", c.dim, False), (f"{field.game.score}", c.text, True)], best, [(share, c.dim, False)]])
+            self.big("PERFECT" if self.won else "TRAPPED", [[("Score ", c.dim, False), (f"{field.game.score}", c.text, True), ("    ", 0, False)] + best + [(f"    {share}", c.dim, False)]])
         return t > (9 if self.won else 5.5)
 
 
@@ -1107,6 +1417,7 @@ def arguments():
     parser.add_argument("-s", "--speed", type=str, default="Normal")
     parser.add_argument("-u", "--hide-ui", action="store_true")
     parser.add_argument("-v", "--vision", action="store_true")
+    parser.add_argument("-l", "--line", action="store_true")
     return parser.parse_args()
 
 
