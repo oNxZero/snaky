@@ -1,74 +1,49 @@
 # Snaky
 
-Snake that plays itself in the terminal. Uses A* pathfinding, a tail-reachability check, and flood-fill fallback moves. It can get stuck or lose; it does not follow a Hamiltonian cycle.
-
-## Demo
+Snake that plays itself in the terminal. It looks for a new way to every food, so no two games are the same, and it does not follow a fixed route over the field (a Hamiltonian cycle). It can still trap itself, mostly when the field is almost full.
 
 <p align="center">
-  <img src="./assets/demo.gif" alt="Snaky Demo">
+  <img src="./assets/demo.gif" alt="Snaky playing, first slowly and then at full speed">
 </p>
 
 ## What it does
 
 * Plays Snake completely on its own
-* Uses A* pathfinding to reach food
-* Simulates future states to avoid self-trapping
-* Falls back to space-based movement when food is unsafe
-* Renders using wide box-drawing characters
-* Optional path “vision” overlay
-* Speed can be changed while it’s running
-* Zero external dependencies (on Linux)
+* One smooth line, in the colours of your terminal
+* Five speeds, from easy to follow to as fast as your computer can think
+* Shows the way it wants to go, if you like
+* Remembers your best score
+* One file, needs nothing but Python 3
 
-## Pathfinding
+On a [Caelestia](https://github.com/caelestia-dots/shell) desktop it takes the colours of the wallpaper, also when that changes in the middle of a game.
 
-Each move starts with an A* path to the food. Before taking it, the snake simulates the move and checks whether its head can still reach its tail.
+## How it thinks
 
-If that path is unsafe, it uses flood fill to choose a neighboring tile with more open space. A game that stops making progress resets after 15 seconds.
+1. It looks for a few ways to the food: the shortest ones, and ones that stay close to the walls and its own body. It knows that its body moves out of the way meanwhile.
+2. It plays each one in its head. A way is only good if the snake can still reach a part of its own body afterwards, because then it can follow itself and never gets stuck.
+3. Of the good ones it takes the one that is short and leaves the fewest holes behind.
+4. If none is good, it tries detours over other places on the field.
+5. If that does not help either, it stays alive and out of the way of the food until there is a way again.
+
+On a field of 20 x 12 squares it filled everything in 7 of 10 test games, and at least 98% in the others.
 
 ## Installation
 
-Snaky uses only the Python standard library.
-
 ```bash
-# Clone the repository
 git clone https://github.com/oNxZero/snaky.git
-
-# Enter the directory
 cd snaky
-
-# Make executable (optional, Linux/macOS)
-chmod +x snaky.py
-```
-
-### Windows note
-
-Python on Windows doesn’t ship with `curses`.
-
-```bash
-pip install windows-curses
-```
-
-## Usage
-
-```bash
 python3 snaky.py
 ```
 
-### Fast start (CLI flags)
+To start it with `snaky` from everywhere:
 
 ```bash
-# Normal speed with AI vision enabled
-python3 snaky.py -s n -v
-
-# Fast speed with AI vision and hidden UI
-python3 snaky.py -s f -v -u
+sudo install -m755 snaky.py /usr/local/bin/snaky
 ```
 
-## Command line help
+It is made and tested on Linux. There is code for Windows in it, but nobody has tried that yet.
 
-```bash
-python3 snaky.py -h
-```
+## Usage
 
 ```
 Usage:
@@ -77,14 +52,24 @@ Usage:
 
 Flags:
   -s,  --speed SPEED    Set initial speed (default: Normal)
-  -v,  --vision         Enable AI pathfinding vision
+  -v,  --vision         Show the way it wants to go
   -u,  --hide-ui        Start with UI hidden
+  -h,  --help           Show this help and exit
+
+Controls:
+  [UP] / [DOWN]         Change the speed
+  [SPACE]               Pause or resume
+  [R]                   Start over
+  [V]                   Show or hide the way it wants to go
+  [H]                   Show or hide the bars
+  [Q]                   Quit
 
 Speed options:
-  n, normal             Normal speed
-  f, fast               Fast speed
-  i, insane             Higher speed
-  w, wtf                Maximum speed
+  n, normal             Easy to follow
+  f, fast               Faster
+  i, insane             Very fast
+  w, wtf                1000 steps a second
+  m, max                No limit, as fast as it can think
 
 Examples:
   snaky
@@ -92,42 +77,7 @@ Examples:
   snaky -s w -v -u
 ```
 
-## Controls
-
-Make sure the terminal window is focused, then use these keys:
-
-| Key | Action | Description |
-| :--- | :--- | :--- |
-| **[UP]** | **Increase Speed** | Speeds up the simulation. |
-| **[DOWN]** | **Decrease Speed** | Slows the simulation. |
-| **[SPACE]** | **Pause / Resume** | Pauses or resumes the simulation. |
-| **[V]** | **Toggle Vision** | Shows or hides the AI path overlay. |
-| **[H]** | **Toggle UI** | Hides or shows the status bar and controls. |
-| **[R]** | **Reset** | Restarts the game from the beginning. |
-| **[Q]** | **Quit** | Closes the script. |
-
-## Configuration
-
-Edit constants at the top of `snaky.py` to tweak visuals or speed.
-
-```python
-FOOD_CHAR = '● '
-HEAD_CHARS = {'U': '▲ ', 'D': '▼ ', 'L': '◀ ', 'R': '▶ '}
-TAIL_CHAR = '▪ '
-VISION_CHAR = '· '
-
-SPEEDS = {
-    "Normal": 0.05, "Fast": 0.03, "Insane": 0.01, "WTF": 0.0001
-}
-SPEED_LIST = ["Normal", "Fast", "Insane", "WTF"]
-
-WIDE_RENDER = {'│': '│ ', '─': '──', '┌': '┌─', '┐': '┐ ', '└': '└─', '┘': '┘ '}
-PIPE_MAP = {
-    frozenset(['U', 'D']): '│', frozenset(['L', 'R']): '─',
-    frozenset(['D', 'R']): '┌', frozenset(['D', 'L']): '┐',
-    frozenset(['U', 'R']): '└', frozenset(['U', 'L']): '┘',
-}
-```
+The best score is in `~/.local/state/snaky/best.json`. Delete that file to start from zero.
 
 ## License
 
