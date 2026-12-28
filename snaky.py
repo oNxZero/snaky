@@ -299,6 +299,8 @@ class Game:
         self.score = 0
         self.hungry = 0  # Steps since the last food
         self.pause = 0  # Steps until it looks for a way again
+        self.loop = None  # Late in the game: which cell comes after which when it follows its own tail
+        self.idea = None
         self.plan = []
         self.mood = "ready"
         self.food = self.new_food()
@@ -346,6 +348,11 @@ class Game:
         if self.plan:
             return self.plan.pop(0)
         head = self.body[0]
+        late = self.length > self.area * (0.7 if self.area > 1000 else 0.5) and self.hungry <= 200 * self.area
+        if not late:
+            self.loop = None
+        elif (self.loop or self.close(head)):
+            return self.follow(head)
         best = None
         self.pause -= 1
         for path in self.ways(head) if self.pause < 0 else ():
@@ -373,7 +380,7 @@ class Game:
             if self.entered[by] > self.step - self.length or by == food:
                 continue
             first = self.reach(head, by, self.entered, self.step)
-            if not first:
+            if not first or food in first:
                 continue
             entered, step = self.entered[:], self.step
             for c in first:
@@ -454,7 +461,7 @@ class Game:
                 return None
             entered[c] = step
         length = self.length + 1
-        if length < self.area and not self.escapes(path[-1], entered, step, length):
+        if length < self.area and not self.escapes(path[-1], entered, step, length, 1):  # One to spare, the next food can lie on that way
             return None
         gone = step - length
         near = self.near
@@ -471,11 +478,12 @@ class Game:
                     holes += 1
         return len(path) + holes * 2
 
-    def escapes(self, head, entered, step, length):
+    def escapes(self, head, entered, step, length, spare=0, avoid=-1):
         """Can it reach a part of its own body just when that part has moved on? Then it can follow itself for ever"""
         near = self.near
         gone = now = step - length
-        seen = {head}
+        now -= spare
+        seen = {head, avoid}
         edge = [head]
         while edge:
             now += 1
@@ -492,6 +500,233 @@ class Game:
             edge = following
         return False
 
+    # The end of the game: it follows its own tail round and round, which is always safe, and bends that loop until it
+    # goes through the food
+
+    def close(self, head):
+        """Makes a loop out of its body and the shortest way back to it"""
+        entered, near = self.entered, self.near
+        gone = now = self.step - self.length
+        came = {head: None}
+        edge = [head]
+        while edge:
+            now += 1
+            following = []
+            for c in edge:
+                for n in near[c]:
+                    if n in came:
+                        continue
+                    if entered[n] <= gone:
+                        came[n] = c
+                        following.append(n)
+                    elif entered[n] <= now:
+                        ring = self.body[self.step - entered[n]::-1] + self.trace(came, c)
+                        self.loop, self.back = [-1] * self.size, [-1] * self.size
+                        for a, b in zip(ring, ring[1:] + ring[:1]):
+                            self.loop[a], self.back[b] = b, a
+                        self.idea, self.look = None, 0
+                        if self.works(head):
+                            return True
+                        self.loop = None
+                        return False
+            edge = following
+        return False
+
+    def works(self, head):
+        """Goes round the loop once in its head. After that every round is the same"""
+        loop, entered = self.loop, self.entered[:]
+        step, length, food, c = self.step, self.length, self.food, loop[head]
+        if c < 0:
+            return False
+        first = step
+        more = max(0, min(3, self.size - loop.count(-1) - length))  # Food can turn up on the way and make it longer
+        while True:
+            step += 1
+            if entered[c] > step - length - more:
+                return False
+            entered[c] = step
+            if c == food:
+                length += 1
+                if length >= self.area:
+                    return True
+                more = max(0, more - 1)
+                food = None
+            if c == head:
+                return step - first >= length or length >= self.area
+            c = loop[c]
+            if step - first > self.size:
+                return False
+
+    def follow(self, head):
+        loop, food = self.loop, self.food
+        if loop[head] < 0 or self.entered[loop[head]] > self.step + 1 - self.length:  # Cannot go on like that
+            self.loop = None
+            return self.wait(head)
+        self.look -= 1
+        if self.look < 0:
+            if self.idea:
+                self.use_idea(head)
+            if not self.idea and (loop[food] < 0 or -1 in loop):
+                self.bend(head)
+            self.look = self.length // (200 if -1 in loop else 1)
+        self.mood = "waiting" if loop[food] < 0 else "hunting"
+        if loop[food] >= 0:
+            c = loop[head]
+            plan = [c]
+            while c != food:
+                c = loop[c]
+                plan.append(c)
+            self.plan = plan[:max(1, self.look + 1)]
+            self.look -= len(self.plan)
+            return self.plan.pop(0)
+        return loop[head]
+
+    def put(self, a, b, log):
+        """b comes after a from now on"""
+        log.append((a, self.loop[a], b, self.back[b]))
+        self.loop[a], self.back[b] = b, a
+
+    def drop(self, c, log):
+        log.append((c, self.loop[c], c, self.back[c]))
+        self.loop[c] = self.back[c] = -1
+
+    def undo(self, log):
+        for a, after, b, before in reversed(log):
+            self.loop[a], self.back[b] = after, before
+
+    def use_idea(self, head):
+        """A new loop can only be used when the cells it needs are free in time, and that depends on where the head is"""
+        now = {c: (self.loop[c], self.back[c]) for c in self.idea}
+        for c, (after, before) in self.idea.items():
+            self.loop[c], self.back[c] = after, before
+        self.tries -= 1
+        if self.works(head):
+            self.idea = None
+            return True
+        for c, (after, before) in now.items():
+            self.loop[c], self.back[c] = after, before
+        if self.tries <= 0:
+            self.idea = None
+        return False
+
+    def bend(self, head):
+        """Changes the loop a little at a time around a cell it misses, until it reaches the food or more of the field"""
+        loop, back, near, food = self.loop, self.back, self.near, self.food
+        missing = [c for c in self.cells if loop[c] < 0]
+        if not missing or len(missing) == 1 and missing[0] != food and self.corner(missing[0]):
+            return
+        away = loop[food] < 0
+        for attempt in range(40):
+            h = food if away and attempt % 3 else random.choice(missing)
+            log, gain, start = [], 0, h
+            if random.random() < 0.4:
+                self.switch(random.choice(near[h]), log)
+            for _ in range(random.randint(1, 10)):
+                todo = []
+                for g in near[h]:
+                    if loop[g] < 0:  # Two free cells next to each other fit in anywhere beside them
+                        for a in near[h]:
+                            if loop[a] >= 0:
+                                for b in (loop[a], back[a]):
+                                    if b in near[g]:
+                                        todo.append((2, a, b, g))
+                    else:
+                        z = loop[g]
+                        y = loop[z]
+                        if y != h and y in near[h]:  # A corner: the loop can go through this cell and leave the other one out
+                            todo.append((0, g, z, y))
+                        for c, d in ((g, z), (back[g], g)):
+                            a, b = back[c], loop[d]
+                            if a in near[b] and a != d:  # A bump that can be left out
+                                todo.append((-2, a, b, c))
+                if not todo:
+                    break
+                grow = [t for t in todo if t[0] == 2]
+                kind, a, b, c = random.choice(grow or todo)
+                if kind == 2:
+                    if loop[a] == b:
+                        self.put(a, h, log), self.put(h, c, log), self.put(c, b, log)
+                    else:
+                        self.put(b, c, log), self.put(c, h, log), self.put(h, a, log)
+                    spot = None
+                elif kind == 0:
+                    self.drop(b, log), self.put(a, h, log), self.put(h, c, log)
+                    spot = b
+                else:
+                    d = loop[c]
+                    self.drop(c, log), self.drop(d, log), self.put(a, b, log)
+                    spot = h
+                gain += kind
+                if (loop[food] >= 0) if away else (gain > 0 and loop[food] >= 0):
+                    break
+                if gain > 0:
+                    break
+                if spot is None:
+                    break
+                h = spot if random.random() < 0.7 else random.choice([n for n in near[spot] if loop[n] < 0] or [spot])
+            good = gain > 0 and (away or loop[food] >= 0) or away and loop[food] >= 0
+            if not good and gain == 0 and log and (away or loop[food] >= 0):
+                good = self.closer(start, log, missing)
+            if good and self.works(head):
+                return
+            if good:
+                self.idea = {c: (loop[c], back[c]) for t in log for c in (t[0], t[2])}
+                self.tries = 200
+            self.undo(log)
+            if good:
+                return
+
+    def corner(self, h):
+        """Could the loop go through this cell and leave out the one diagonal to it instead?"""
+        loop, near = self.loop, self.near[h]
+        return any(loop[g] >= 0 and loop[loop[g]] != h and loop[loop[g]] in near for g in near)
+
+    def closer(self, h, log, missing):
+        """Two cells the loop misses can only be taken in together, so they have to come closer to each other"""
+        width = self.width
+        left = {c for t in log for c in (t[0], t[2]) if self.loop[c] < 0}
+        fresh = [c for c in left if c not in missing]
+        if len(fresh) != 1 or self.loop[h] < 0:
+            return False
+        x, y = h % width, h // width
+        nx, ny = fresh[0] % width, fresh[0] // width
+        others = [(c % width, c // width) for c in missing if c != h and (c % width + c // width + x + y) % 2]
+        if not others:  # A single one is always left on a field with an odd number of cells. It only has to sit at a corner
+            return self.corner(fresh[0]) or random.random() < 0.2
+        before = min(abs(x - a) + abs(y - b) for a, b in others)
+        after = min(abs(nx - a) + abs(ny - b) for a, b in others)
+        return after < before or random.random() < 0.03
+
+    def switch(self, a, log):
+        """Cuts a piece off the loop and puts it back in at another place"""
+        loop, near = self.loop, self.near
+        b = loop[a]
+        if b < 0:
+            return
+        for d in near[a]:
+            c = self.back[d]
+            if d == b or c < 0 or c == a or c not in near[b]:
+                continue
+            piece = [b]
+            while piece[-1] != c and len(piece) < 400:
+                piece.append(loop[piece[-1]])
+            if piece[-1] != c:
+                continue
+            inside = set(piece)
+            if a in inside:
+                continue
+            places = []
+            for p, q in zip(piece, piece[1:]):
+                for s in near[p]:
+                    r = self.back[s]
+                    if s not in inside and r >= 0 and r not in inside and r in near[q]:
+                        places.append((p, q, r, s))
+            if places:
+                p, q, r, s = random.choice(places)
+                self.put(a, d, log), self.put(c, b, log)
+                self.put(p, s, log), self.put(r, q, log)
+                return
+
     def wait(self, head):
         """No safe way to the food yet: stay alive and tidy up until there is one"""
         gone = self.step - self.length
@@ -503,7 +738,8 @@ class Game:
         for n in moves:
             before = self.entered[n]
             self.entered[n] = self.step + 1
-            if self.escapes(n, self.entered, self.step + 1, self.length + (n == self.food)):
+            grown = self.length + (n == self.food)
+            if self.escapes(n, self.entered, self.step + 1, grown, 0, self.food) or self.escapes(n, self.entered, self.step + 1, grown, 1):
                 safe.append(n)
             self.entered[n] = before
         if self.hungry > 10 * self.area:  # Better a risk than going round for ever
